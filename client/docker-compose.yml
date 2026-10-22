@@ -1,0 +1,88 @@
+# Local demo only. The database password in this file is a local credential.
+# It is not a production secret. Do not reuse it outside this Compose file.
+# Init SQL runs only when the Postgres volume is first created.
+# Reset data: docker compose down -v  (removes payment_links_postgres_data and payment_links_redis_data)
+# Services: postgres, redis, migrate, api. This file does not start the simulator.
+
+name: payment-links
+
+services:
+  postgres:
+    container_name: postgres
+    image: postgres:16
+    environment:
+      POSTGRES_USER: payment_links
+      POSTGRES_PASSWORD: payment_links
+      POSTGRES_DB: payment_links
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/10-databases.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payment_links -d payment_links"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    container_name: redis
+    image: redis:7
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    container_name: migrate
+    build: .
+    command: alembic upgrade head
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_DSN: postgresql+asyncpg://payment_links:payment_links@postgres:5432/payment_links
+      APP_ENV: dev
+
+  api:
+    container_name: api
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_DSN: postgresql+asyncpg://payment_links:payment_links@postgres:5432/payment_links
+      REDIS_URL: redis://redis:6379/0
+      APP_ENV: dev
+      WEBHOOK_HMAC_SECRET: dev-only-webhook-hmac
+      DEV_MERCHANT_A_API_KEY: dev-only-merchant-a-key
+      DEV_MERCHANT_B_API_KEY: dev-only-merchant-b-key
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  postgres_data:
+    name: payment_links_postgres_data
+  redis_data:
+    name: payment_links_redis_data
